@@ -126,6 +126,73 @@ EOF
     print_warning "建议重启服务器以确保所有优化生效: reboot"
 }
 
+# MTU自动调优模块
+optimize_mtu() {
+    print_title "MTU自动调优"
+    
+    read -p "请输入要测试的目标IP地址: " TARGET_IP
+    
+    if [ -z "$TARGET_IP" ]; then
+        print_error "IP地址不能为空!"
+        return 1
+    fi
+    
+    # 测试IP连通性
+    print_info "测试目标IP连通性..."
+    if ! ping -c 2 -W 1 "$TARGET_IP" &> /dev/null; then
+        print_error "无法连接到目标IP: $TARGET_IP"
+        return 1
+    fi
+    
+    print_success "目标IP连通性正常，开始MTU测试..."
+    echo
+    
+    # 测试不同的MTU值
+    declare -A mtu_results
+    MTU_VALUES=(1420 1400 1300 1280 1200)
+    
+    for mtu in "${MTU_VALUES[@]}"; do
+        print_info "测试MTU值: $mtu"
+        result=$(ping -c 10 -M do -s $mtu -W 1 "$TARGET_IP" 2>/dev/null | grep -oP '\d+(?=% packet loss)')
+        if [ -z "$result" ]; then
+            packet_loss=100
+        else
+            packet_loss=$result
+        fi
+        mtu_results[$mtu]=$packet_loss
+        print_color "$CYAN" "  - 丢包率: ${packet_loss}%"
+    done
+    
+    # 分析结果并推荐最优MTU
+    echo
+    print_info "MTU测试结果分析:"
+    BEST_MTU=""
+    for mtu in "${MTU_VALUES[@]}"; do
+        loss=${mtu_results[$mtu]}
+        if [ "$loss" -eq 0 ]; then
+            BEST_MTU=$mtu
+            print_success "MTU $mtu: 0% 丢包 ✓ (推荐)"
+        elif [ "$loss" -lt 10 ]; then
+            print_warning "MTU $mtu: ${loss}% 丢包 ~ (可用)"
+            if [ -z "$BEST_MTU" ]; then
+                BEST_MTU=$mtu
+            fi
+        else
+            print_error "MTU $mtu: ${loss}% 丢包 ✗ (不可用)"
+        fi
+    done
+    
+    if [ -n "$BEST_MTU" ]; then
+        echo
+        print_success "推荐使用 MTU: $BEST_MTU"
+        print_info "WireGuard配置建议:"
+        print_color "$YELLOW" "MTU = $((BEST_MTU - 60))"
+        print_info "计算公式: 推荐MTU - 60 (安全余量)"
+    else
+        print_error "未找到合适的MTU值，请检查网络连接"
+    fi
+}
+
 # 安装3X-UI (国际版)
 install_3xui_international() {
     print_title "开始安装 3X-UI (国际版)"
@@ -162,6 +229,24 @@ install_3xui_china() {
     fi
 }
 
+# 运行融合怪脚本
+run_ecs_benchmark() {
+    print_title "运行服务器性能测试 (融合怪脚本)"
+    print_warning "此操作将运行全面的服务器性能测试，可能需要较长时间"
+    read -p "是否继续? (y/N): " confirm
+    if [[ $confirm =~ ^[Yy]$ ]]; then
+        print_info "正在下载并运行融合怪测试脚本..."
+        curl -L https://gitlab.com/spiritysdx/za/-/raw/main/ecs.sh -o ecs.sh && chmod +x ecs.sh && bash ecs.sh
+        if [ $? -eq 0 ]; then
+            print_success "服务器性能测试完成!"
+        else
+            print_error "测试脚本执行失败!"
+        fi
+    else
+        print_info "已取消测试"
+    fi
+}
+
 # 显示菜单
 show_menu() {
     clear
@@ -172,8 +257,10 @@ show_menu() {
     print_color "$YELLOW" "请选择要优化的模块："
     echo
     print_color "$GREEN" "  [1] 基础网络优化 (BBR + 缓冲区)"
-    print_color "$GREEN" "  [2] 安装3X-UI (国际版)"
-    print_color "$GREEN" "  [3] 安装3X-UI (国内版)"
+    print_color "$GREEN" "  [2] MTU自动调优"
+    print_color "$GREEN" "  [3] 安装3X-UI (国际版)"
+    print_color "$GREEN" "  [4] 安装3X-UI (国内版)"
+    print_color "$GREEN" "  [5] 服务器性能测试 (融合怪脚本)"
     print_color "$RED"   "  [0] 退出"
     echo
 }
@@ -184,17 +271,23 @@ main() {
     
     while true; do
         show_menu
-        read -p "请输入选择 (0-3): " choice
+        read -p "请输入选择 (0-5): " choice
         
         case $choice in
             1)
                 optimize_network
                 ;;
             2)
-                install_3xui_international
+                optimize_mtu
                 ;;
             3)
+                install_3xui_international
+                ;;
+            4)
                 install_3xui_china
+                ;;
+            5)
+                run_ecs_benchmark
                 ;;
             0)
                 print_info "感谢使用 San科技 优化脚本!"
