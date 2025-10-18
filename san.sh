@@ -134,18 +134,18 @@ optimize_udp() {
             0) return ;;
             1) 
                 UDP_MEM="$((CORE_BUFFER/2)) $CORE_BUFFER $((CORE_BUFFER*2))"
-                UDP_RMEM_MIN=65536
-                UDP_WMEM_MIN=65536
+                UDP_RMEM_MIN=33554432
+                UDP_WMEM_MIN=33554432
                 break ;;
             2)
                 UDP_MEM="$CORE_BUFFER $((CORE_BUFFER*2)) $((CORE_BUFFER*4))"
-                UDP_RMEM_MIN=131072
-                UDP_WMEM_MIN=131072
+                UDP_RMEM_MIN=67108864
+                UDP_WMEM_MIN=67108864
                 break ;;
             3)
                 UDP_MEM="$((CORE_BUFFER*2)) $((CORE_BUFFER*4)) $((CORE_BUFFER*8))"
-                UDP_RMEM_MIN=262144
-                UDP_WMEM_MIN=262144
+                UDP_RMEM_MIN=134217728
+                UDP_WMEM_MIN=134217728
                 break ;;
             4)
                 read -p "请输入udp_mem (三个值，如: 786432 1048576 1572864): " custom_udp_mem
@@ -191,16 +191,16 @@ optimize_tcp() {
         case $tcp_choice in
             0) return ;;
             1)
-                TCP_RMEM="4096 $((CORE_BUFFER/4)) $CORE_BUFFER"
-                TCP_WMEM="4096 $((CORE_BUFFER/8)) $((CORE_BUFFER/2))"
+                TCP_RMEM="2097152 $((CORE_BUFFER/4)) $CORE_BUFFER"
+                TCP_WMEM="2097152 $((CORE_BUFFER/8)) $((CORE_BUFFER/2))"
                 break ;;
             2)
-                TCP_RMEM="8192 $((CORE_BUFFER/2)) $CORE_BUFFER"
-                TCP_WMEM="8192 $((CORE_BUFFER/4)) $((CORE_BUFFER/2))"
+                TCP_RMEM="4194304 $((CORE_BUFFER/2)) $CORE_BUFFER"
+                TCP_WMEM="4194304 $((CORE_BUFFER/4)) $((CORE_BUFFER/2))"
                 break ;;
             3)
-                TCP_RMEM="4096 16384 $((CORE_BUFFER/4))"
-                TCP_WMEM="4096 16384 $((CORE_BUFFER/4))"
+                TCP_RMEM="8388608 $((CORE_BUFFER/4))"
+                TCP_WMEM="8388608 $((CORE_BUFFER/4))"
                 break ;;
             4)
                 read -p "请输入tcp_rmem (三个值，如: 4096 87380 67108864): " custom_tcp_rmem
