@@ -36,40 +36,45 @@ check_privileges() {
     fi
 }
 
-# 基础网络优化模块
-optimize_network() {
-    print_title "开始基础网络优化"
+# 检测TCP/UDP缓冲区状态
+detect_buffer_status() {
+    print_title "TCP/UDP缓冲区状态检测"
     
-    # 检测系统信息
-    print_info "检测系统信息..."
-    OS=$(grep PRETTY_NAME /etc/os-release | cut -d= -f2 | tr -d '"')
-    MEM_TOTAL=$(grep MemTotal /proc/meminfo | awk '{printf "%.0f", $2/1024/1024}')
-    print_info "操作系统: $OS"
-    print_info "内存总量: ${MEM_TOTAL}GB"
+    print_info "核心缓冲区设置:"
+    echo "----------------------------------------"
+    sysctl net.core.rmem_max net.core.wmem_max 2>/dev/null | while read line; do
+        print_color "$CYAN" "  $line"
+    done
     
-    # 检测BBR状态
-    print_info "检测TCP拥塞控制算法..."
-    CURRENT_CC=$(sysctl net.ipv4.tcp_congestion_control 2>/dev/null | awk '{print $3}')
-    if [ "$CURRENT_CC" = "bbr" ]; then
-        print_success "BBR 已经启用 (当前使用: $CURRENT_CC)"
+    print_info "TCP缓冲区设置:"
+    echo "----------------------------------------"
+    sysctl net.ipv4.tcp_rmem net.ipv4.tcp_wmem 2>/dev/null | while read line; do
+        print_color "$CYAN" "  $line"
+    done
+    
+    print_info "UDP缓冲区设置:"
+    echo "----------------------------------------"
+    echo "udp_mem: $(cat /proc/sys/net/ipv4/udp_mem 2>/dev/null)"
+    echo "udp_rmem_min: $(cat /proc/sys/net/ipv4/udp_rmem_min 2>/dev/null)"
+    echo "udp_wmem_min: $(cat /proc/sys/net/ipv4/udp_wmem_min 2>/dev/null)"
+    
+    # 评估当前设置
+    print_info "缓冲区状态评估:"
+    current_rmem=$(sysctl -n net.core.rmem_max 2>/dev/null)
+    if [ "$current_rmem" -lt 33554432 ]; then
+        print_warning "当前缓冲区设置较低，建议优化"
+    elif [ "$current_rmem" -lt 134217728 ]; then
+        print_info "当前缓冲区设置适中"
     else
-        print_warning "BBR 未启用 (当前使用: ${CURRENT_CC:-未设置})"
-        read -p "是否启用BBR? (y/N): " enable_bbr_choice
-        if [[ $enable_bbr_choice =~ ^[Yy]$ ]]; then
-            print_info "正在启用BBR..."
-            if ! grep -q "net.core.default_qdisc = fq" /etc/sysctl.conf; then
-                echo "# BBR Configuration" >> /etc/sysctl.conf
-                echo "net.core.default_qdisc = fq" >> /etc/sysctl.conf
-                echo "net.ipv4.tcp_congestion_control = bbr" >> /etc/sysctl.conf
-            fi
-            sysctl -p > /dev/null 2>&1
-            print_success "BBR 启用成功!"
-        fi
+        print_success "当前缓冲区设置良好"
     fi
-    
-    # 显示当前缓冲区设置
-    print_info "当前网络缓冲区设置:"
-    sysctl -a 2>/dev/null | grep -E '(rmem_max|wmem_max)' | head -2
+    echo
+}
+
+# 核心网络优化
+optimize_core() {
+    print_title "核心网络优化"
+    detect_buffer_status
     
     # 缓冲区优化选项
     echo
@@ -79,10 +84,12 @@ optimize_network() {
     echo "  [3] 64MB   - 推荐优化 (内存~2GB)"
     echo "  [4] 128MB  - 性能优化 (内存~4GB)"
     echo "  [5] 256MB  - 极致优化 (内存>4GB)"
+    echo "  [0] 返回上一级"
     
     while true; do
-        read -p "请输入选择 (1-5): " buffer_choice
+        read -p "请输入选择 (0-5): " buffer_choice
         case $buffer_choice in
+            0) return ;;
             1) BUFFER=16777216; DESC="16MB"; break ;;
             2) BUFFER=33554432; DESC="32MB"; break ;;
             3) BUFFER=67108864; DESC="64MB"; break ;;
@@ -92,8 +99,168 @@ optimize_network() {
         esac
     done
     
-    # 应用缓冲区优化
-    print_info "正在应用缓冲区优化: $DESC"
+    # 应用核心优化
+    apply_core_optimization $BUFFER $DESC
+}
+
+# UDP缓冲区优化
+optimize_udp() {
+    print_title "UDP缓冲区优化"
+    detect_buffer_status
+    
+    print_info "当前UDP缓冲区设置:"
+    echo "udp_mem: $(cat /proc/sys/net/ipv4/udp_mem)"
+    echo "udp_rmem_min: $(cat /proc/sys/net/ipv4/udp_rmem_min)"
+    echo "udp_wmem_min: $(cat /proc/sys/net/ipv4/udp_wmem_min)"
+    
+    # 获取当前核心缓冲区大小作为参考
+    CORE_BUFFER=$(sysctl -n net.core.rmem_max 2>/dev/null)
+    if [ -z "$CORE_BUFFER" ] || [ "$CORE_BUFFER" -lt 67108864 ]; then
+        CORE_BUFFER=67108864  # 默认64MB
+    fi
+    
+    # UDP优化选项
+    echo
+    print_info "请选择UDP优化级别:"
+    echo "  [1] 标准优化 (udp_mem: 与核心缓冲区同步)"
+    echo "  [2] 性能优化 (udp_mem: 2倍核心缓冲区)"
+    echo "  [3] 极致优化 (udp_mem: 4倍核心缓冲区)"
+    echo "  [4] 自定义设置"
+    echo "  [0] 返回上一级"
+    
+    while true; do
+        read -p "请输入选择 (0-4): " udp_choice
+        case $udp_choice in
+            0) return ;;
+            1) 
+                UDP_MEM="$((CORE_BUFFER/2)) $CORE_BUFFER $((CORE_BUFFER*2))"
+                UDP_RMEM_MIN=65536
+                UDP_WMEM_MIN=65536
+                break ;;
+            2)
+                UDP_MEM="$CORE_BUFFER $((CORE_BUFFER*2)) $((CORE_BUFFER*4))"
+                UDP_RMEM_MIN=131072
+                UDP_WMEM_MIN=131072
+                break ;;
+            3)
+                UDP_MEM="$((CORE_BUFFER*2)) $((CORE_BUFFER*4)) $((CORE_BUFFER*8))"
+                UDP_RMEM_MIN=262144
+                UDP_WMEM_MIN=262144
+                break ;;
+            4)
+                read -p "请输入udp_mem (三个值，如: 786432 1048576 1572864): " custom_udp_mem
+                read -p "请输入udp_rmem_min (如: 65536): " custom_rmem_min
+                read -p "请输入udp_wmem_min (如: 65536): " custom_wmem_min
+                UDP_MEM="$custom_udp_mem"
+                UDP_RMEM_MIN="$custom_rmem_min"
+                UDP_WMEM_MIN="$custom_wmem_min"
+                break ;;
+            *) print_error "无效输入，请重新选择!" ;;
+        esac
+    done
+    
+    # 应用UDP优化
+    apply_udp_optimization "$UDP_MEM" "$UDP_RMEM_MIN" "$UDP_WMEM_MIN"
+}
+
+# TCP缓冲区优化
+optimize_tcp() {
+    print_title "TCP缓冲区优化"
+    detect_buffer_status
+    
+    print_info "当前TCP缓冲区设置:"
+    sysctl net.ipv4.tcp_rmem net.ipv4.tcp_wmem 2>/dev/null
+    
+    # 获取当前核心缓冲区大小作为参考
+    CORE_BUFFER=$(sysctl -n net.core.rmem_max 2>/dev/null)
+    if [ -z "$CORE_BUFFER" ] || [ "$CORE_BUFFER" -lt 67108864 ]; then
+        CORE_BUFFER=67108864  # 默认64MB
+    fi
+    
+    # TCP优化选项
+    echo
+    print_info "请选择TCP优化级别:"
+    echo "  [1] 标准优化 (与核心缓冲区同步)"
+    echo "  [2] 高性能优化 (适合大带宽)"
+    echo "  [3] 低延迟优化 (适合游戏)"
+    echo "  [4] 自定义设置"
+    echo "  [0] 返回上一级"
+    
+    while true; do
+        read -p "请输入选择 (0-4): " tcp_choice
+        case $tcp_choice in
+            0) return ;;
+            1)
+                TCP_RMEM="4096 $((CORE_BUFFER/4)) $CORE_BUFFER"
+                TCP_WMEM="4096 $((CORE_BUFFER/8)) $((CORE_BUFFER/2))"
+                break ;;
+            2)
+                TCP_RMEM="8192 $((CORE_BUFFER/2)) $CORE_BUFFER"
+                TCP_WMEM="8192 $((CORE_BUFFER/4)) $((CORE_BUFFER/2))"
+                break ;;
+            3)
+                TCP_RMEM="4096 16384 $((CORE_BUFFER/4))"
+                TCP_WMEM="4096 16384 $((CORE_BUFFER/4))"
+                break ;;
+            4)
+                read -p "请输入tcp_rmem (三个值，如: 4096 87380 67108864): " custom_tcp_rmem
+                read -p "请输入tcp_wmem (三个值，如: 4096 16384 33554432): " custom_tcp_wmem
+                TCP_RMEM="$custom_tcp_rmem"
+                TCP_WMEM="$custom_tcp_wmem"
+                break ;;
+            *) print_error "无效输入，请重新选择!" ;;
+        esac
+    done
+    
+    # 应用TCP优化
+    apply_tcp_optimization "$TCP_RMEM" "$TCP_WMEM"
+}
+
+# 配置优化
+optimize_config() {
+    print_title "配置优化"
+    
+    print_info "请选择配置优化选项:"
+    echo "  [1] 开启IPv4转发"
+    echo "  [2] 优化连接跟踪"
+    echo "  [3] 禁用IPv6 (如需要)"
+    echo "  [4] 应用所有配置优化"
+    echo "  [0] 返回上一级"
+    
+    while true; do
+        read -p "请输入选择 (0-4): " config_choice
+        case $config_choice in
+            0) return ;;
+            [1-4]) break ;;
+            *) print_error "无效输入，请重新选择!" ;;
+        esac
+    done
+    
+    apply_config_optimization $config_choice
+}
+
+# 内核调优
+optimize_kernel() {
+    print_title "内核调优"
+    
+    print_warning "此操作将运行自动化内核调优脚本"
+    read -p "是否继续? (y/N): " confirm
+    if [[ $confirm =~ ^[Yy]$ ]]; then
+        print_info "正在运行自动化内核调优..."
+        # 这里可以调用您的自动化脚本
+        bash -c "$(curl -fsSL https://raw.githubusercontent.com/buyi06/-Linux-/main/universal_optimize.sh)"
+        print_success "内核调优完成!"
+    else
+        print_info "已取消内核调优"
+    fi
+}
+
+# 应用核心优化函数
+apply_core_optimization() {
+    local buffer=$1
+    local desc=$2
+    
+    print_info "正在应用核心优化: $desc"
     
     # 备份原配置
     cp /etc/sysctl.conf /etc/sysctl.conf.bak.$(date +%Y%m%d_%H%M%S)
@@ -105,12 +272,12 @@ optimize_network() {
     cat >> /etc/sysctl.conf << EOF
 
 # Network Optimization - San科技
-net.core.rmem_max = $BUFFER
-net.core.wmem_max = $BUFFER
-net.core.rmem_default = $((BUFFER/4))
-net.core.wmem_default = $((BUFFER/4))
-net.core.netdev_max_backlog = $((BUFFER/2048))
-net.core.optmem_max = $((BUFFER/32))
+net.core.rmem_max = $buffer
+net.core.wmem_max = $buffer
+net.core.rmem_default = $((buffer/4))
+net.core.wmem_default = $((buffer/4))
+net.core.netdev_max_backlog = $((buffer/2048))
+net.core.optmem_max = $((buffer/32))
 net.ipv4.tcp_slow_start_after_idle = 0
 net.ipv4.tcp_fastopen = 3
 net.ipv4.ip_forward = 1
@@ -120,12 +287,139 @@ EOF
     # 应用配置
     sysctl -p > /dev/null 2>&1
     
-    print_success "网络优化完成! 当前缓冲区设置:"
-    sysctl -a 2>/dev/null | grep -E '(rmem_max|wmem_max)' | head -2
-    echo
-    print_warning "建议重启服务器以确保所有优化生效: reboot"
+    print_success "核心优化完成! 当前缓冲区设置:"
+    sysctl net.core.rmem_max net.core.wmem_max 2>/dev/null
 }
 
+# 应用UDP优化函数
+apply_udp_optimization() {
+    local udp_mem=$1
+    local rmem_min=$2
+    local wmem_min=$3
+    
+    print_info "正在应用UDP优化..."
+    
+    # 添加到sysctl配置
+    if ! grep -q "net.ipv4.udp_mem" /etc/sysctl.conf; then
+        echo "net.ipv4.udp_mem = $udp_mem" >> /etc/sysctl.conf
+    else
+        sed -i "s/^net.ipv4.udp_mem.*/net.ipv4.udp_mem = $udp_mem/" /etc/sysctl.conf
+    fi
+    
+    if ! grep -q "net.ipv4.udp_rmem_min" /etc/sysctl.conf; then
+        echo "net.ipv4.udp_rmem_min = $rmem_min" >> /etc/sysctl.conf
+    else
+        sed -i "s/^net.ipv4.udp_rmem_min.*/net.ipv4.udp_rmem_min = $rmem_min/" /etc/sysctl.conf
+    fi
+    
+    if ! grep -q "net.ipv4.udp_wmem_min" /etc/sysctl.conf; then
+        echo "net.ipv4.udp_wmem_min = $wmem_min" >> /etc/sysctl.conf
+    else
+        sed -i "s/^net.ipv4.udp_wmem_min.*/net.ipv4.udp_wmem_min = $wmem_min/" /etc/sysctl.conf
+    fi
+    
+    # 应用配置
+    sysctl -p > /dev/null 2>&1
+    
+    print_success "UDP优化完成!"
+    print_info "新的UDP缓冲区设置:"
+    echo "udp_mem: $(cat /proc/sys/net/ipv4/udp_mem)"
+    echo "udp_rmem_min: $(cat /proc/sys/net/ipv4/udp_rmem_min)"
+    echo "udp_wmem_min: $(cat /proc/sys/net/ipv4/udp_wmem_min)"
+}
+
+# 应用TCP优化函数
+apply_tcp_optimization() {
+    local tcp_rmem=$1
+    local tcp_wmem=$2
+    
+    print_info "正在应用TCP优化..."
+    
+    # 添加到sysctl配置
+    if ! grep -q "net.ipv4.tcp_rmem" /etc/sysctl.conf; then
+        echo "net.ipv4.tcp_rmem = $tcp_rmem" >> /etc/sysctl.conf
+    else
+        sed -i "s/^net.ipv4.tcp_rmem.*/net.ipv4.tcp_rmem = $tcp_rmem/" /etc/sysctl.conf
+    fi
+    
+    if ! grep -q "net.ipv4.tcp_wmem" /etc/sysctl.conf; then
+        echo "net.ipv4.tcp_wmem = $tcp_wmem" >> /etc/sysctl.conf
+    else
+        sed -i "s/^net.ipv4.tcp_wmem.*/net.ipv4.tcp_wmem = $tcp_wmem/" /etc/sysctl.conf
+    fi
+    
+    # 应用配置
+    sysctl -p > /dev/null 2>&1
+    
+    print_success "TCP优化完成!"
+    print_info "新的TCP缓冲区设置:"
+    sysctl net.ipv4.tcp_rmem net.ipv4.tcp_wmem 2>/dev/null
+}
+
+# 应用配置优化函数
+apply_config_optimization() {
+    local choice=$1
+    
+    case $choice in
+        1)
+            echo "net.ipv4.ip_forward = 1" >> /etc/sysctl.conf
+            print_success "已开启IPv4转发" ;;
+        2)
+            cat >> /etc/sysctl.conf << EOF
+net.netfilter.nf_conntrack_max = 524288
+net.netfilter.nf_conntrack_tcp_timeout_established = 3600
+EOF
+            print_success "已优化连接跟踪" ;;
+        3)
+            cat >> /etc/sysctl.conf << EOF
+net.ipv6.conf.all.disable_ipv6 = 1
+net.ipv6.conf.default.disable_ipv6 = 1
+EOF
+            print_success "已禁用IPv6" ;;
+        4)
+            cat >> /etc/sysctl.conf << EOF
+net.ipv4.ip_forward = 1
+net.netfilter.nf_conntrack_max = 524288
+net.netfilter.nf_conntrack_tcp_timeout_established = 3600
+net.ipv6.conf.all.disable_ipv6 = 1
+net.ipv6.conf.default.disable_ipv6 = 1
+EOF
+            print_success "已应用所有配置优化" ;;
+    esac
+    
+    sysctl -p > /dev/null 2>&1
+}
+
+# 基础网络优化主菜单（原optimize_network函数）
+optimize_network() {
+    while true; do
+        print_title "基础网络优化"
+        detect_buffer_status
+        
+        print_info "请选择优化选项:"
+        echo "  [1] 核心缓冲区优化"
+        echo "  [2] UDP缓冲区优化" 
+        echo "  [3] TCP缓冲区优化"
+        echo "  [4] 配置优化"
+        echo "  [5] 内核调优 (自动化脚本)"
+        echo "  [0] 返回主菜单"
+        
+        read -p "请输入选择 (0-5): " network_choice
+        
+        case $network_choice in
+            0) break ;;
+            1) optimize_core ;;
+            2) optimize_udp ;;
+            3) optimize_tcp ;;
+            4) optimize_config ;;
+            5) optimize_kernel ;;
+            *) print_error "无效输入，请重新选择!" ;;
+        esac
+        
+        echo
+        read -p "按回车键继续..."
+    done
+}
 # MTU自动调优模块
 optimize_mtu() {
     print_title "MTU自动调优"
